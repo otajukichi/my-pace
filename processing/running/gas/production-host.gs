@@ -203,7 +203,8 @@ function prRun(command) {
         prSet('SUMMARY', { phase: s.phase, sources: s.sourceCount || 0, sourceBytes: s.sourceBytes || 0,
           importedSources: Object.keys(s.committed).length, pendingSources: s.pending || 0, cacheImported: s.cacheImported,
           rawBytesRequested: pr.metrics.rawBytesRequested || 0, requests: pr.metrics.requests || 0, publications: pr.metrics.publications || 0,
-          prepared: ['ready', 'watch'].includes(s.phase), legacyCacheCopied: !s.seed && ['ready', 'watch'].includes(s.phase) });
+          prepared: ['ready', 'watch'].includes(s.phase), legacyCacheCopied: !s.seed && ['ready', 'watch'].includes(s.phase),
+          workPhase: s.job?.phase || (s.scan ? 'scan' : s.phase), progress: null, ...prImportSummary(s) });
         if (status === 'UPDATED') { prSet('LAST_PUBLICATION', { at: s.lastPublishedAt, sources: Object.keys(s.committed).length }); prSet('LAST_ERROR', null); }
         prSet('CATALOG_HASH', s.catalogHash);
         const progress = prProgress(s);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateSyncStatus,syncPresentation} from '../lib/running-sync.js';
+import {validateSyncStatus,syncPresentation,syncPhaseLabel} from '../lib/running-sync.js';
 export const sample=()=>({schema:1,kind:'running-sync-status',updatedAt:Date.UTC(2026,10,18),status:'WATCHING',enabled:true,phase:'watch',sources:7,importedSources:4,pendingSources:3,nextRunAt:null,waitReason:null,lastSuccessfulUpdate:null,catalogHash:'a'.repeat(64),budget:{limitMinutes:90,usedMinutes:23.76,reserveMinutes:6,requestLimit:19800,requests:1302},errorCode:null});
 test('status accepts summaries and rejects coordinates, arbitrary strings, missing fields and invalid numbers',()=>{
  const s=sample();assert.deepEqual(validateSyncStatus(s),s);
@@ -41,4 +41,32 @@ test('trigger retry and a stopped scheduler have distinct, truthful recovery ins
  assert.equal(view.tone,'warning');assert.match(view.detail,/startMyPaceRunningProduction/);
  assert.doesNotMatch(view.detail,/自動実行で再試行/);
  assert.match(syncPresentation(s,{now:s.updatedAt+16*60000}).label,/届いていません/);
+});
+
+test('optional import progress accepts old workers without inventing counts and rejects inconsistent or private data',()=>{
+ const old=sample();assert.equal(validateSyncStatus(old),old);assert.equal(Object.hasOwn(old,'progress'),false);
+ const missing={...old,progress:null};assert.equal(validateSyncStatus(missing),missing);
+ const current={...old,progress:{normalizedSources:2,batchSources:3}};assert.equal(validateSyncStatus(current),current);
+ // A completed inventory scan can find removed batch members before replanning.
+ assert.doesNotThrow(()=>validateSyncStatus({...current,pendingSources:2}));
+ for(const progress of [undefined,{},[],{normalizedSources:4,batchSources:3},{normalizedSources:-1,batchSources:3},
+  {normalizedSources:1.5,batchSources:3},{normalizedSources:2,batchSources:NaN},{normalizedSources:2,batchSources:3,filename:'private.csv'}]){
+   assert.throws(()=>validateSyncStatus({...old,progress}),/SYNC_STATUS_INVALID/);
+ }
+});
+
+test('processing phases explain the remaining work even when all CSV conversion has completed',()=>{
+ const s={...sample(),status:'PROCESSING',progress:{normalizedSources:3,batchSources:3}},opts={now:s.updatedAt};
+ const stages={normalize:'CSVの読み取り・変換',objects:'地図・集計の作成',confirm:'反映前の確認',publish:'表示データへの反映'};
+ for(const [phase,label]of Object.entries(stages)){
+  const view=syncPresentation({...s,phase},opts);assert.equal(syncPhaseLabel({...s,phase}),label);
+  assert.equal(view.label,label+'中');assert.equal(view.tone,'active');
+  assert.match(view.detail,/反映待ち 3件/);assert.match(view.detail,/今回は3件/);
+  assert.doesNotMatch(view.label,/完了|更新確認済み/);
+ }
+ const one={...s,phase:'objects',pendingSources:1,progress:{normalizedSources:1,batchSources:1}};
+ assert.match(syncPresentation(one,opts).detail,/今回は1件/);
+ const legacy={...sample(),status:'PROCESSING',phase:'watch'};
+ assert.equal(syncPhaseLabel(legacy),null);assert.match(syncPresentation(legacy,opts).label,/準備中/);
+ assert.doesNotMatch(syncPresentation(legacy,opts).detail,/今回は0件|変換済み 0件/);
 });

@@ -1,6 +1,6 @@
 import { sourceOverride, runningSource, readAccount, loginErrorMessage } from './lib/account.js';
 import { createDriveRunningSource, driveRequest } from './lib/running-drive.js';
-import { validateSyncStatus, syncPresentation, syncTime } from './lib/running-sync.js';
+import { validateSyncStatus, syncPresentation, syncTime, syncPhaseLabel } from './lib/running-sync.js';
 import { createStore, localDate } from './lib/state.js';
 import { createDiaryController } from './lib/diary-view.js';
 import { mountMap } from './lib/map.js';
@@ -494,12 +494,18 @@ function renderSyncStatus(){
   button.innerHTML=`<span class="sync-dot" aria-hidden="true"></span><span role="status">${esc(view.label)}</span>`;
   if(dialog.open&&dialog.dataset.view==='sync'){
     // Update the content only; preserve focus on the close/retry controls.
-    const body=dialog.querySelector('.sync-detail');if(body)body.innerHTML=syncDetails();
+    const body=dialog.querySelector('.sync-detail');if(body){
+      const explanationOpen=body.querySelector('.sync-explanation')?.open;
+      body.innerHTML=syncDetails();
+      if(explanationOpen){const explanation=body.querySelector('.sync-explanation');if(explanation)explanation.open=true;}
+    }
   }
 }
 function syncDetails(){
   const s=syncStatus,view=syncModel();
-  return `<h3>${esc(view.label)}</h3><p>${esc(view.detail)}</p>${s?`<dl class="sync-facts"><dt>反映済みCSV</dt><dd>${s.importedSources} / ${s.sources} 件</dd><dt>反映待ちの追加・変更</dt><dd>${s.pendingSources} 件</dd><dt>最終通知</dt><dd>${esc(syncTime(s.updatedAt))}</dd><dt>継続取り込みの最終反映</dt><dd>${esc(syncTime(s.lastSuccessfulUpdate))}</dd>${s.nextRunAt?`<dt>自動再開予定</dt><dd>${esc(syncTime(s.nextRunAt))}（日本時間）</dd>`:''}<dt>最終通知時の内部計上</dt><dd>${s.budget.usedMinutes.toFixed(1)} / ${s.budget.limitMinutes} 分</dd></dl><p class="form-hint">読み取り済みでも、地図・集計が揃うまでは「反映待ち」に含まれます。対象が1件なら、3件揃うのを待たず1件で反映します。</p><p class="form-hint">内部計上は、監視・取り込み・準備・状態通知を合算した、直近約24〜25時間の目安です。次の実行用に${s.budget.reserveMinutes}分を確保します。Googleが計上する使用量・回復時刻とは一致しない場合があります。CSV数とランの件数は異なることがあります。</p>`:''}<p class="form-hint">ここで示すのはランニングCSVの取り込みです。日記・設定のDrive同期はまだありません。</p>`;
+  const phase=syncPhaseLabel(s);
+  const progress=s?.progress?`<dt>うち、CSV変換済み</dt><dd>${s.progress.normalizedSources} 件</dd><dt>うち、読み取り・変換中／待ち</dt><dd>${s.pendingSources-s.progress.normalizedSources} 件</dd>`:'';
+  return `<h3>${esc(view.label)}</h3><p>${esc(view.detail)}</p>${s?`<dl class="sync-facts"><dt>反映済みCSV</dt><dd>${s.importedSources} / ${s.sources} 件</dd><dt>反映待ちの追加・変更</dt><dd>${s.pendingSources} 件</dd>${progress}${phase?`<dt>処理段階</dt><dd>${esc(phase)}</dd>`:''}<dt>最終通知</dt><dd>${esc(syncTime(s.updatedAt))}</dd><dt>継続取り込みの最終反映</dt><dd>${esc(syncTime(s.lastSuccessfulUpdate))}</dd>${s.nextRunAt?`<dt>自動再開予定</dt><dd>${esc(syncTime(s.nextRunAt))}（日本時間）</dd>`:''}<dt>最終通知時の内部計上</dt><dd>${s.budget.usedMinutes.toFixed(1)} / ${s.budget.limitMinutes} 分</dd></dl><p class="form-hint">${s.progress?'CSV変換済みは、読み取り・変換が終わり、地図・集計への反映を待っている件数です。':'読み取り済みでも、地図・集計が揃うまでは「反映待ち」に含まれます。'}対象が1件なら、3件揃うのを待たず1件で反映します。</p><details class="form-hint sync-explanation"><summary>内部計上・CSV件数について</summary><p>内部計上は、監視・取り込み・準備・状態通知を合算した、直近約24〜25時間の目安です。次の実行用に${s.budget.reserveMinutes}分を確保します。Googleが計上する使用量・回復時刻とは一致しない場合があります。CSV数とランの件数は異なることがあります。</p></details>`:''}<p class="form-hint">ここで示すのはランニングCSVの取り込みです。日記・設定のDrive同期はまだありません。</p>`;
 }
 function syncDialog(){
   openDialog('ランニングの取り込み',`<div class="stack"><div class="sync-detail">${syncDetails()}</div><button class="button secondary" data-action="sync-retry">状態と表示を再確認</button></div>`);
