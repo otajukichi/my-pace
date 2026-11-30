@@ -29,3 +29,16 @@ test('an unexpected stopped worker is not presented as budget waiting or a stale
  assert.match(view.detail,/7\/7件反映/);assert.match(view.detail,/そのまま利用/);
  assert.doesNotMatch(view.label,/上限回復待ち|届いていません/);
 });
+
+test('trigger retry and a stopped scheduler have distinct, truthful recovery instructions',()=>{
+ const s={...sample(),status:'TRIGGER_RETRYABLE',errorCode:'TRIGGER_RETRYABLE'}, opts={now:s.updatedAt};
+ assert.equal(validateSyncStatus(s),s);
+ let view=syncPresentation(s,opts);
+ assert.equal(view.tone,'waiting');assert.match(view.detail,/既存の約5分間隔/);
+ view=syncPresentation({...s,nextRunAt:s.updatedAt+3600000},opts);
+ assert.match(view.detail,/CSV処理は上限回復待ち/);
+ view=syncPresentation({...s,status:'TRIGGER_ERROR',enabled:false},opts);
+ assert.equal(view.tone,'warning');assert.match(view.detail,/startMyPaceRunningProduction/);
+ assert.doesNotMatch(view.detail,/自動実行で再試行/);
+ assert.match(syncPresentation(s,{now:s.updatedAt+16*60000}).label,/届いていません/);
+});

@@ -387,20 +387,20 @@ test('a copied project identity cannot publish a status file, and fatal errors c
  assert.equal(h.requests.length,before);assert.deepEqual(h.files.get(root.status).bytes,snapshot);
 });
 
-test('an unexpected native error is diagnosed without losing the catalog, and restart reuses the existing cache',async t=>{
+test('a native error outside trigger management still stops, retains diagnostics and preserves cached data',async t=>{
  const {h}=await productionFixture(t);prepare(h);start(h);
  const root=prop(h,'ROOT'),index=Buffer.from(h.files.get(root.catalog).bytes),units=Object.keys(state(h).units).sort();
  const before=prop(h,'METRICS').rawBytesRequested||0;
  let fail=true;
  h.advance(300000);
  h.invoke('myPaceRunningTick',{ScriptApp:{
-   getScriptId:()=> 'synthetic-probe-project',getOAuthToken:()=> 'synthetic-not-a-token',
-   getProjectTriggers(){if(fail){fail=false;throw Error('A server error occurred. private@example.com secret-drive-id');}return h.triggers.map(item=>({item,getHandlerFunction:()=>item.handler}));},
+   getScriptId(){if(fail){fail=false;throw Error('A server error occurred. private@example.com secret-drive-id');}return 'synthetic-probe-project';},getOAuthToken:()=> 'synthetic-not-a-token',
+   getProjectTriggers:()=> h.triggers.map(item=>({item,getHandlerFunction:()=>item.handler})),
    deleteTrigger:trigger=>h.triggers.splice(h.triggers.indexOf(trigger.item),1),
  }});
  assert.equal(prop(h,'STATUS'),'UNEXPECTED_ERROR');assert.equal(prop(h,'ENABLED'),false);
  assert(!h.triggers.some(trigger=>['myPaceRunningTick','myPaceRunningWake'].includes(trigger.handler)));
- const failure=prop(h,'LAST_FAILURE');assert.equal(failure.diagnostic.step,'trigger_check');assert.equal(failure.diagnostic.reason,'GOOGLE_SERVICE_ERROR');
+ const failure=prop(h,'LAST_FAILURE');assert.equal(failure.diagnostic.step,'configuration');assert.equal(failure.diagnostic.reason,'GOOGLE_SERVICE_ERROR');
  assert(!/secret-drive|private@/.test(JSON.stringify(h.logs)));
  assert.deepEqual(h.files.get(root.catalog).bytes,index);
  const requests=h.requests.length,properties=[...h.properties];

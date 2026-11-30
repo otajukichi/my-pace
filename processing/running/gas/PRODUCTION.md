@@ -211,3 +211,26 @@ CSVは1MiBずつ読み、約90秒で次の作業単位へ進まず、続きを�
 キットの生成方法は従来どおり。今回ローカルに用意した設定済みキットは `data/running-gas-diagnostics/Code.gs`。設定済みファイルをGitHubへ追加しない。
 
 ローカルでは、予期しないGoogleサービス例外を模擬し、診断の個人情報除去・停止時の目次維持・レポートの読み取り専用性・再開時のCSV再取得なし・キャッシュ再利用を確認する。Google上のコードやトリガーは開発側から変更していない。
+
+### 2026-12-01：監視トリガーの管理中に停止する問題の修正
+
+Google実測の `gas-e9a39955843a485f4ac988b2` は、9CSV反映・未処理0件で11/23 20:24に停止。診断は `trigger_setup`、`Exception`、`UNCLASSIFIED`、`prDeleteTriggers → prSchedule → prRun` だった。CSV処理ではなく実行予約の管理経路まで特定できた。ただし旧 `prDeleteTriggers` は一覧取得・ハンドラー確認・削除を1行にまとめていたため、Google側のどの呼び出しが失敗したかと、例外の具体的な理由は断定できない。停止時の内部予算値から上限超過とも断定しない。
+
+更新buildId：**`gas-60cfcdd17e356d113264979e`**。
+
+- トリガー一覧を1実行内で共有。通常監視は一覧取得1回、周期トリガーがあり再開用トリガーがなければ作成・削除0回。開始時の二重予約確認も除いた。
+- ScriptAppのトリガーAPIで発生した例外だけを区別し、一覧を再取得して既存の周期トリガーが確認できる場合は `TRIGGER_RETRYABLE` として次の約5分後に再試行する。連続3回失敗、または周期トリガーを確認できない場合は `TRIGGER_ERROR` で停止し、手動再開が必要と表示する。他処理の不明な例外やJavaScriptの不具合は従来どおり停止する。
+- 新しい再開予約を作成してから古い予約を削除する順序を維持。予約作成の応答が失われた場合は再一覧確認のみを行い、その場で追加予約を重ねない。上限待ちの再開日時も維持する。
+- 停止時の予約削除に失敗しても停止フラグと元の診断を保ち、残ったトリガーではCSV処理をしない。
+- `lastError` / `lastFailure` の診断に `triggerOperation`（`list`・`inspect`・`delete`・`create_periodic`・`create_wake`）を追加。レポートの `triggerFailures` は連続失敗数、`triggerCleanupError` は最後の停止時の削除失敗。後者は再開しても過去の記録として残る場合があり、現在の状態は `status` と `enabled` で判断する。予約IDや例外の生文は出力しない。
+
+APIの仕様は [ScriptApp公式リファレンス](https://developers.google.com/apps-script/reference/script/script-app)を参照。個人用の90分基準、6分の予約余裕、差分更新・キャッシュ・フォルダ検査・目次の最後の更新・ロールバックは維持する。
+
+**すでに取り込み済みの場合の導入：**
+
+1. 現在と同じ `rootFolderId` で `npm run prepare:gas-production -- --config <非公開設定JSON> --output data/running-gas-trigger-recovery` を実行してコードを生成する。今回の開発環境には、前回の設定を引き継いだ `data/running-gas-trigger-recovery/Code.gs` を用意済み。設定済みキットはGit管理対象外。
+2. **同じApps Scriptプロジェクト**の `コード.gs` 全体を生成済み `Code.gs` に差し替えて保存する。プロパティ・キャッシュは残す。マニフェスト、OAuth、Driveフォルダ、Vercel環境変数の変更は不要。
+3. **`startMyPaceRunningProduction` を1回実行**する。既存の処理済みデータから再開する。`WATCHING` なら監視中、`SETTLING` / `PROCESSING` なら新しいCSVの処理中、`BUDGET_WAIT` なら上限回復待ち。いずれも通常は `enabled:true`。
+4. `showMyPaceRunningReport` で新版buildIdと状態を確認し、アプリの「状態と表示を再確認」を押す。`lastFailure` に旧版の停止履歴が残るのは正常。再停止の場合は新しいレポートで操作種別まで確認できる。
+
+`prepare` の再実行、キャッシュ削除、過去の大容量CSV・24時間検証のやり直しは不要。Google側のコードとトリガーは開発側から変更していない。ローカルの合成データで、通常監視のAPI回数、一時失敗からの復帰、連続失敗、予約作成応答消失、上限待ちの予約失敗、停止時の削除失敗を確認済み。新規9件を含む関連40テストと公開ビルドを通過した。Google実環境での新版の復帰確認は上記の導入時に行う。

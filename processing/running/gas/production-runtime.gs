@@ -235,16 +235,3 @@ function prBudgetEnd() {
   pr.budget.hours[hour] = (pr.budget.hours[hour] || 0) + accounted - (pr.hour === undefined ? 0 : PR_RESERVE_MS);
   pr.budget.measuredMs += measured; pr.budget.accountedMs += accounted; pr.budgetSettled = true; prPersistBudget();
 }
-function prDeleteTriggers(handler) { for (const t of ScriptApp.getProjectTriggers()) if (t.getHandlerFunction() === handler) ScriptApp.deleteTrigger(t); }
-function prSchedule() {
-  if (!ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === PR_TICK)) ScriptApp.newTrigger(PR_TICK).timeBased().everyMinutes(5).create();
-  prDeleteTriggers(PR_WAKE); prSet('NEXT_AT', null);
-}
-function prSleepUntil(time) {
-  // A currently executing one-shot may still appear in getProjectTriggers().
-  // Always replace it; otherwise a second budget wait could have no wake-up.
-  const old = ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === PR_WAKE);
-  ScriptApp.newTrigger(PR_WAKE).timeBased().after(Math.max(60000, time - Date.now())).create();
-  for (const trigger of old) ScriptApp.deleteTrigger(trigger);
-  prDeleteTriggers(PR_TICK);
-}

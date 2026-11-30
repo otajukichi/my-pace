@@ -47,3 +47,17 @@ test('known guard codes keep their identity; unknown and primitive throws remain
     assert(JSON.stringify(result).length < 500);
   }
 });
+
+test('trigger failures retain the original category and safe operation without leaking native error text', () => {
+  const cause = Object.assign(Error('A server error occurred. secret-trigger-id private@example.com'), { name: 'Exception' });
+  cause.stack = 'Exception: secret\n at prRemoveTrigger (private-script:123:4)\n at prSchedule (private-script:456:2)';
+  const error = Object.assign(Error('TRIGGER_SERVICE_ERROR'), { cause, triggerOperation: 'delete' });
+  const result = diagnose(error, 'trigger_setup');
+  assert.equal(result.diagnostic.type, 'Exception');
+  assert.equal(result.diagnostic.reason, 'GOOGLE_SERVICE_ERROR');
+  assert.equal(result.diagnostic.triggerOperation, 'delete');
+  assert.deepEqual(result.diagnostic.frames, [{function:'prRemoveTrigger',line:123},{function:'prSchedule',line:456}]);
+  assert(!/secret|private@|private-script/.test(JSON.stringify(result)));
+  cause.message = 'Unrecognized service failure';
+  assert.equal(diagnose(error).diagnostic.reason, 'UNCLASSIFIED');
+});

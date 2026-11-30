@@ -102,7 +102,8 @@ function prReport() {
     enabled: prGet('ENABLED', false), ...summary, nextRunAt: prGet('NEXT_AT'),
     measuredMinutes: +((budget.measuredMs || 0) / 60000).toFixed(2), accountedMinutes: +((budget.accountedMs || 0) / 60000).toFixed(2),
     budget: prBudgetView(), waitReason: prGet('WAIT_REASON'), statusWriteError: prGet('STATUS_WRITE_ERROR'),
-    lastError: prGet('LAST_ERROR'), lastFailure: prGet('LAST_FAILURE'), lastSuccessfulUpdate: prGet('LAST_PUBLICATION') };
+    lastError: prGet('LAST_ERROR'), lastFailure: prGet('LAST_FAILURE'), lastSuccessfulUpdate: prGet('LAST_PUBLICATION'),
+    triggerFailures: prGet('TRIGGER_FAILURES', 0), triggerCleanupError: prGet('TRIGGER_CLEANUP_ERROR') };
 }
 function prRollback() {
   const s = pr.state, body = prRead(prMeta(pr.root.initial), pr.root.system, 131072);
@@ -113,6 +114,19 @@ function prRollback() {
   s.catalogHash = pr.root.initialHash; s.needPublish = true; s.job = null; s.scan = null; s.current = { id: pr.root.initial, hash: pr.root.initialHash };
   s.phase = 'ready'; prSave(); return 'ROLLED_BACK';
 }
+function prHandleFailure(error) {
+  let status = prErrorCode(error);
+  if (status === 'TRIGGER_SERVICE_ERROR') {
+    const failures = prGet('TRIGGER_FAILURES', 0) + 1; prSet('TRIGGER_FAILURES', failures);
+    status = prGet('ENABLED', false) && failures < 3 && prCanRetryTrigger() ? 'TRIGGER_RETRYABLE' : 'TRIGGER_ERROR';
+  }
+  const failure = prFailure(error, status);
+  prSet('LAST_ERROR', failure); prSet('LAST_FAILURE', failure);
+  if (!['DRIVE_RETRYABLE', 'DRIVE_TRANSPORT_ERROR', 'TRIGGER_RETRYABLE'].includes(status)) {
+    prSet('ENABLED', false); prSet('RUN_REQUESTED', false); prSet('NEXT_AT', null); prStopTriggers();
+  }
+  return status;
+}
 function prRun(command) {
   const lock = LockService.getScriptLock(); if (!lock.tryLock(1000)) return { status: 'BUSY' };
   pr = { props: PropertiesService.getScriptProperties(), started: Date.now(), pages: new Map(), folders: new Map(), metrics: {}, writePermit: null, step: 'initializing' };
@@ -121,16 +135,17 @@ function prRun(command) {
     pr.root = prGet('ROOT'); pr.metrics = prGet('METRICS', {});
     if (command === 'stop') {
       pr.step = 'stop';
-      prSet('ENABLED', false); prSet('RUN_REQUESTED', false); prDeleteTriggers(PR_TICK); prDeleteTriggers(PR_WAKE); prSet('NEXT_AT', null); status = 'STOPPED';
+      prSet('ENABLED', false); prSet('RUN_REQUESTED', false); prStopTriggers(); prSet('NEXT_AT', null); status = 'STOPPED';
     } else if (command === 'prepare' && prGet('SUMMARY', {}).phase === 'watch') status = 'ALREADY_STARTED';
     else if (command === 'tick' && !prGet('ENABLED', false)) return { status: prGet('STATUS', 'STOPPED') };
     else {
       pr.step = 'configuration';
       prConfig();
       if (pr.root) prAssert(pr.root.script === ScriptApp.getScriptId() && pr.root.config === mpHash(prConfig()), 'PROJECT_OR_CONFIG_CHANGED');
+      if (command === 'start' || command === 'prepare') prSet('TRIGGER_FAILURES', 0);
+      if (command === 'rollback') { prSet('ENABLED', false); prSet('RUN_REQUESTED', false); prStopTriggers(); prSet('NEXT_AT', null); }
       pr.step = 'trigger_check';
-      prAssert(!ScriptApp.getProjectTriggers().some(t => ['myPaceIncrementalTick', 'myPaceNewCsvTick'].includes(t.getHandlerFunction())), 'PREVIOUS_PROBE_RUNNING');
-      if (command === 'rollback') { prSet('ENABLED', false); prSet('RUN_REQUESTED', false); prDeleteTriggers(PR_TICK); prDeleteTriggers(PR_WAKE); prSet('NEXT_AT', null); }
+      prAssert(!prTriggers().some(t => ['myPaceIncrementalTick', 'myPaceNewCsvTick'].includes(t.handler)), 'PREVIOUS_PROBE_RUNNING');
       if (command === 'start') prSet('RUN_REQUESTED', true);
       if (command === 'prepare' || command === 'start') { pr.step = 'trigger_setup'; prSet('ENABLED', true); prSchedule(); }
       const next = prGet('NEXT_AT');
@@ -151,8 +166,7 @@ function prRun(command) {
         beforeProgress = prProgress(s);
         if (command === 'rollback') { pr.step = 'rollback'; status = prRollback(); }
         else {
-          pr.step = 'trigger_setup';
-          prSchedule();
+          if (command !== 'start' && command !== 'prepare') { pr.step = 'trigger_setup'; prSchedule(); }
           if (command === 'start' || s.phase === 'ready' && prGet('RUN_REQUESTED', false)) { pr.step = 'start'; prAssert(['ready', 'watch'].includes(s.phase), 'PREPARATION_NOT_FINISHED'); s.phase = 'watch'; prSave(); }
           while (!status) {
             prYield();
@@ -165,7 +179,7 @@ function prRun(command) {
             else if (s.scan) { prScanStep(); if (!s.scan) { pr.step = 'plan'; status = prPlan(); } }
             else { prScanStart(); }
           }
-          if (status === 'READY') { prSet('ENABLED', false); prDeleteTriggers(PR_TICK); prDeleteTriggers(PR_WAKE); }
+          if (status === 'READY') { prSet('ENABLED', false); prStopTriggers(); }
         }
       }
     }
@@ -174,16 +188,14 @@ function prRun(command) {
     if (status === 'YIELD') status = pr.state?.phase === 'watch' ? 'PROCESSING' : 'PREPARING';
     else if (['BUDGET_WAIT', 'REQUEST_BUDGET_WAIT'].includes(status)) {
       if (status === 'REQUEST_BUDGET_WAIT') { prSet('NEXT_AT', pr.budget.since + 25 * 3600000); prSet('WAIT_REASON', 'REQUEST_BUDGET'); }
-      status = 'BUDGET_WAIT'; if (prGet('ENABLED', false)) prSleepUntil(prGet('NEXT_AT'));
+      status = 'BUDGET_WAIT';
+      if (prGet('ENABLED', false)) {
+        try { prSleepUntil(prGet('NEXT_AT')); }
+        catch (triggerError) { status = prHandleFailure(triggerError); }
+      }
     } else if (['SOURCE_CHANGED_DURING_READ', 'SOURCE_MOVED_OUTSIDE'].includes(status) && pr.state?.phase === 'watch') {
       pr.state.job = null; pr.state.scan = null; pr.state.observed = null; prSave(); status = 'INPUT_CHANGED_RETRY';
-    } else {
-      const failure = prFailure(error, status);
-      prSet('LAST_ERROR', failure);
-      // Keep the last failure available after a successful restart or a stop.
-      prSet('LAST_FAILURE', failure);
-      if (!['DRIVE_RETRYABLE', 'DRIVE_TRANSPORT_ERROR'].includes(status)) { prSet('ENABLED', false); prSet('RUN_REQUESTED', false); prDeleteTriggers(PR_TICK); prDeleteTriggers(PR_WAKE); }
-    }
+    } else status = prHandleFailure(error);
   } finally {
     try {
       if (pr.state) {
@@ -197,14 +209,16 @@ function prRun(command) {
         const progress = prProgress(s);
         if (['PROCESSING', 'PREPARING'].includes(status)) {
           const stalled = progress === beforeProgress ? prGet('STALLED', 0) + 1 : 0; prSet('STALLED', stalled);
-          if (stalled >= 3) { status = 'PROCESSING_UNIT_TOO_LARGE'; prSet('LAST_ERROR', { code: status }); prSet('ENABLED', false); prDeleteTriggers(PR_TICK); prDeleteTriggers(PR_WAKE); }
+          if (stalled >= 3) { status = 'PROCESSING_UNIT_TOO_LARGE'; prSet('LAST_ERROR', { code: status }); prSet('ENABLED', false); prStopTriggers(); }
         } else prSet('STALLED', 0);
       }
       if (status) {
         const unchangedWait = status === 'BUDGET_WAIT' && prGet('STATUS') === status && !pr.budget;
         prSet('STATUS', status);
-        if (['READY', 'WATCHING', 'UPDATED', 'PROCESSING', 'PREPARING', 'SETTLING', 'INPUT_CHANGED_RETRY'].includes(status)) prSet('LAST_ERROR', null);
-        if (status !== 'BUDGET_WAIT') prSet('WAIT_REASON', null);
+        if (['READY', 'WATCHING', 'UPDATED', 'PROCESSING', 'PREPARING', 'SETTLING', 'INPUT_CHANGED_RETRY', 'BUDGET_WAIT'].includes(status)) {
+          prSet('LAST_ERROR', null); prSet('TRIGGER_FAILURES', 0);
+        }
+        if (!['BUDGET_WAIT', 'TRIGGER_RETRYABLE'].includes(status)) prSet('WAIT_REASON', null);
         if (!unchangedWait) {
           // Status failure cannot invalidate a complete catalog or lose progress.
           // Budget and privacy checks still apply to all Drive writes.

@@ -5,9 +5,11 @@ function prErrorCode(error) {
   return /^[A-Z][A-Z0-9_]{0,79}$/.test(message) ? message : 'UNEXPECTED_ERROR';
 }
 function prFailure(error, code) {
+  const operation = ['list', 'inspect', 'delete', 'create_periodic', 'create_wake'].includes(error?.triggerOperation) ? error.triggerOperation : null;
+  if (operation && error.cause) error = error.cause;
   const message = typeof error?.message === 'string' ? error.message : '';
   const type = ['Error', 'Exception', 'TypeError', 'ReferenceError', 'SyntaxError', 'RangeError'].includes(error?.name) ? error.name : 'Unknown';
-  let reason = code === 'UNEXPECTED_ERROR' ? 'UNCLASSIFIED' : 'APPLICATION_CODE';
+  let reason = operation || code === 'UNEXPECTED_ERROR' ? 'UNCLASSIFIED' : 'APPLICATION_CODE';
   // These are diagnostic categories only, not a reason to bypass a quota or
   // automatically retry an unknown failure. The original stop policy is kept.
   if (/Service using too much computer time for one day/i.test(message)) reason = 'GOOGLE_DAILY_RUNTIME_LIMIT';
@@ -19,6 +21,7 @@ function prFailure(error, code) {
     'prFetch','prApi','prMeta','prList','prChild','prRead','prValue','prWrite','prReserve','prSave','prAllocate',
     'prValidateRoots','prCheckRoots','prDistinctRoots','prInputFolder','prInputAncestor','prSource',
     'prBudgetBegin','prBudgetEnd','prPersistBudget','prSchedule','prSleepUntil','prDeleteTriggers',
+    'prTriggerCall','prTriggers','prRemoveTrigger','prStopTriggers','prCanRetryTrigger','prHandleFailure',
     'prSetup','prAdopt','prSeedPlan','prSeed','prLegacy','prLegacyMeta','prRollback',
     'prScanStart','prScanStep','prPlan','prNormalize','prCheckSource','prAssemble','prObject','prPublicationStep',
     'prUnitRead','prUnitPut','prUnit','prProgress','prPublishStatus','prStatusValue','prBudgetView']);
@@ -35,5 +38,5 @@ function prFailure(error, code) {
   // Drive reasons come from the validated API adapter, and remain bounded here.
   const driveReasons = Array.isArray(error?.driveReasons) ? error.driveReasons.filter(value => typeof value === 'string' && /^[A-Za-z0-9_]{1,60}$/.test(value)).slice(0, 6) : [];
   return { code, driveReasons, diagnostic: { at: Date.now(), buildId: MYPACE_BUILD_ID,
-    step: steps.includes(pr.step) ? pr.step : 'initializing', type, reason, frames } };
+    step: steps.includes(pr.step) ? pr.step : 'initializing', type, reason, frames, ...(operation ? { triggerOperation: operation } : {}) } };
 }
