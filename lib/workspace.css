@@ -47,7 +47,8 @@
   .diary-trigger:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
 }
 .diary-trigger:focus-visible { outline-offset: 3px; border-radius: 3px; }
-.context:focus-visible { outline: 2px solid var(--primary); outline-offset: -3px; }
+/* Page navigation can focus this region without framing the entire panel. */
+.context:focus { outline: none; }
 
 /* One toolbar row leaves the squares and month labels at their original size. */
 @media (min-width:761px) {

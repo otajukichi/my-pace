@@ -31,7 +31,7 @@
   .workspace.history .running-sync { margin: 0; max-width: 220px; font-size: 9px; padding: 3px 6px; }
   .workspace.with-sidebar.history .context {
     order: 2; flex: 1; height: auto; min-height: 0; padding: 0 18px; display: flex;
-    overflow: hidden; border: 0; gap: 0; outline-offset: -2px;
+    overflow: hidden; border: 0; gap: 0;
   }
   .running-mobile-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; }
   .mobile-run-summary { padding: 4px 0 13px; flex: none; }
