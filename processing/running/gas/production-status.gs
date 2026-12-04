@@ -3,13 +3,13 @@
 function prImportSummary(s) {
   if (!['ready', 'watch'].includes(s.phase) || !s.inventory) return null;
   try {
-    const diff = MP_SYNC.inventoryDiff(s.committed, s.inventory), pending = [...diff.added, ...diff.changed];
+    const diff = prInventoryDiff(s.committed, s.inventory), pending = [...diff.added, ...diff.changed];
     // A unit is registered only after full parsing, checksum verification and
     // normalized-data persistence. Partial reads never count as converted.
     // This also recognizes previously converted/identical content reused from
     // cache. No CSV, cache page or other Drive file is fetched for telemetry.
-    const normalizedSources = pending.filter(id => s.units[prNormalKey(s.inventory[id])] !== undefined).length;
-    const batch = s.job ? MP_SYNC.inventoryDiff(s.committed, s.job.files) : null;
+    const normalizedSources = pending.filter(id => s.units[prCachedNormalKey(s.inventory[id])] !== undefined).length;
+    const batch = s.job ? prInventoryDiff(s.committed, s.job.files) : null;
     return { sources: Object.keys(s.inventory).length,
       sourceBytes: Object.values(s.inventory).reduce((n, file) => n + Number(file.size), 0),
       pendingSources: pending.length,

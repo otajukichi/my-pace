@@ -9,7 +9,7 @@ const code = await readFile(new URL('../processing/running/gas/production-status
 const key = file => sync.contentStamp(file);
 const meta = (id, digest = 'a') => ({ id, size: '10', md5Checksum: digest.repeat(32) });
 function summarize(s, normalKey = key) {
-  const context = vm.createContext({ state: s, MP_SYNC: sync, prNormalKey: normalKey });
+  const context = vm.createContext({ state: s, prInventoryDiff: sync.inventoryDiff, prCachedNormalKey: normalKey });
   new vm.Script(code).runInContext(context);
   return JSON.parse(JSON.stringify(new vm.Script('prImportSummary(state)').runInContext(context)));
 }

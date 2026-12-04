@@ -49,8 +49,7 @@ function coordinate(text, limit) {
   return Number.isFinite(value) && Math.abs(value) <= limit ? value : null;
 }
 function timestamp(text) {
-  // This input format records UTC. Relative/local clock formats need a separate
-  // explicit importer: never guess a recording date from its filename.
+  // Absolute timestamps always take precedence over the filename fallback.
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(text)) throw Error('CSV_UTC_TIME_REQUIRED');
   const value = Date.parse(text);
   if (!Number.isFinite(value) || new Date(value).toISOString().slice(0, 19) !== text.slice(0, 19)) throw Error('CSV_TIME_INVALID');
@@ -62,19 +61,38 @@ function timestamp(text) {
  * Using the last repeated row as the previous fix would invent huge speeds.
  */
 export class SensorGpsReader {
-  constructor({ maxFixes = 200000, maxDurationSeconds = 172800, maxRowGapSeconds = 15 } = {}) {
-    Object.assign(this, { maxFixes, maxDurationSeconds, maxRowGapSeconds });
+  constructor({ maxFixes = 200000, maxDurationSeconds = 172800, maxRowGapSeconds = 15, relativeTimeOrigin = null } = {}) {
+    if (relativeTimeOrigin !== null && (!Number.isSafeInteger(relativeTimeOrigin) || relativeTimeOrigin < 0 || relativeTimeOrigin >= 1e14)) throw Error('CSV_TIME_ORIGIN_INVALID');
+    Object.assign(this, { maxFixes, maxDurationSeconds, maxRowGapSeconds, relativeTimeOrigin });
+    this.sensor = null; this.timeFormat = null;
     this.header = null; this.fixes = []; this.start = null; this.end = null;
     this.rows = 0; this.repeated = 0; this.invalidGps = 0; this.rowGaps = 0; this.broken = true;
   }
   row(row) {
-    if (!row.length || row.length === 1 && !row[0].trim() || row[0].startsWith('#')) return;
+    if (!row.length || row.length === 1 && !row[0].trim()) return;
+    if (row[0].startsWith('#')) {
+      if (!this.header && row.length === 1 && /^#\s*sensor:\s*multi_record\s*$/.test(row[0])) this.sensor = 'multi_record';
+      return;
+    }
     if (!this.header) {
       if (new Set(row).size !== row.length || !['time', 'latitude', 'longitude'].every(k => row.includes(k))) throw Error('CSV_UNSUPPORTED_HEADER');
       this.header = row; this.columns = ['time', 'latitude', 'longitude'].map(k => row.indexOf(k)); return;
     }
     if (row.length !== this.header.length) throw Error('CSV_COLUMN_COUNT');
-    const [ti, lati, loni] = this.columns, t = timestamp(row[ti]);
+    const [ti, lati, loni] = this.columns, text = row[ti];
+    const relative = /^\d+(?:\.\d+)?$/.test(text), format = relative ? 'relative' : 'utc';
+    let t;
+    if (relative) {
+      // Only the recognized multi-record export may use elapsed seconds. The
+      // host supplies a filename-derived origin; generic numeric times, upload
+      // dates, local clock strings and other sensors are never inferred.
+      if (this.relativeTimeOrigin === null || this.sensor !== 'multi_record') throw Error('CSV_START_TIME_REQUIRED');
+      const seconds = Number(text);
+      if (!Number.isFinite(seconds) || seconds > this.maxDurationSeconds) throw Error('CSV_RELATIVE_TIME_INVALID');
+      t = this.relativeTimeOrigin + Math.round(seconds * 1000);
+    } else t = timestamp(text);
+    if (this.timeFormat !== null && this.timeFormat !== format) throw Error('CSV_MIXED_TIME_FORMAT');
+    this.timeFormat = format;
     if (this.end !== null && t < this.end) throw Error('CSV_TIME_ORDER');
     if (this.start === null) this.start = t;
     if (t - this.start > this.maxDurationSeconds * 1000) throw Error('CSV_DURATION_LIMIT');
@@ -91,6 +109,7 @@ export class SensorGpsReader {
   finish() {
     if (!this.header || !this.rows) throw Error('CSV_EMPTY');
     return { start: this.start, end: this.end, fixes: this.fixes,
+      ...(this.timeFormat === 'relative' ? { timeOrigin: this.relativeTimeOrigin } : {}),
       counts: { rows: this.rows, gpsFixes: this.fixes.length, repeatedGpsRows: this.repeated, invalidGpsRows: this.invalidGps, rowGaps: this.rowGaps } };
   }
 }

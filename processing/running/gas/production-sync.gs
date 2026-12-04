@@ -1,6 +1,30 @@
 function prStamp(file) { return MP_SYNC.contentStamp(file); }
 function prNormalKey(file) { return mpHash({ kind: 'normalized', key: { algorithm: MP_DERIVE.ALGORITHM, content: prStamp(file) } }); }
-function prSignature(files) { return mpHash(MP_SYNC.inventorySignature(files)); }
+function prElapsedKey(file) {
+  const timeOrigin = MP_CORE.filenameTimeOrigin(file.name);
+  return timeOrigin === null ? null : mpHash({ kind: 'normalized', key: { algorithm: MP_DERIVE.ALGORITHM, content: prStamp(file), timeOrigin } });
+}
+function prCachedNormalKey(file) {
+  const key = prNormalKey(file);
+  // Existing absolute-time caches retain their exact keys. Elapsed-time caches
+  // also bind the filename's origin, so a rename cannot reuse the wrong date.
+  return pr.state.units[key] !== undefined ? key : prElapsedKey(file) || key;
+}
+function prInventoryDiff(previous, current) {
+  const diff = MP_SYNC.inventoryDiff(previous, current);
+  for (const id of diff.renamed) {
+    const before = previous[id], key = prElapsedKey(before);
+    if (key && pr.state.units[prNormalKey(before)] === undefined && pr.state.units[key] !== undefined
+      && MP_CORE.filenameTimeOrigin(before.name) !== MP_CORE.filenameTimeOrigin(current[id].name)) diff.changed.push(id);
+  }
+  diff.contentChanged = !!(diff.added.length || diff.changed.length || diff.removed.length);
+  return diff;
+}
+function prSignature(files) {
+  // Include the candidate time origin even before reading an unknown CSV.
+  // Renaming it during conversion must not publish a stale inferred date.
+  return mpHash(MP_SYNC.inventorySignature(files).map(row => [...row, MP_CORE.filenameTimeOrigin(files[row[0]].name)]));
+}
 function prScanStart() { pr.state.scan = { queue: [{ id: pr.root.source, depth: 0 }], at: 0, token: null, tokens: [], files: {}, seen: [pr.root.source] }; prSave(); }
 function prScanStep() {
   const scan = pr.state.scan, folder = scan.queue[scan.at];
@@ -35,7 +59,7 @@ function prCheckSource(file) {
   prAssert(prStamp(now) === prStamp(file) && now.version === file.version, 'SOURCE_CHANGED_DURING_READ');
 }
 function prNormalize() {
-  const s = pr.state, job = s.job, file = job.files[job.queue[job.next]], key = prNormalKey(file);
+  const s = pr.state, job = s.job, file = job.files[job.queue[job.next]], key = prCachedNormalKey(file);
   if (prUnitRead(key) !== undefined) { job.next++; job.parser = null; job.offset = 0; job.digest = null; prCount('normalizedReused'); prSave(); return; }
   if (!job.parser?.finished) {
     prCheckSource(file);
@@ -45,17 +69,19 @@ function prNormalize() {
     const headers = r.getAllHeaders(), range = Object.keys(headers).find(k => k.toLowerCase() === 'content-range');
     prAssert(r.getResponseCode() === 206 && headers[range] === 'bytes ' + from + '-' + to + '/' + file.size, 'RANGE_NOT_HONORED');
     const bytes = r.getBlob().getBytes(); prAssert(bytes.length === to - from + 1, 'SOURCE_RANGE_TRUNCATED');
-    job.digest = MP_MD5.md5Update(job.digest, bytes); job.parser = MP_CORE.parseChunk(job.parser, bytes, to + 1 === Number(file.size));
+    job.digest = MP_MD5.md5Update(job.digest, bytes); job.parser = MP_CORE.parseChunk(job.parser, bytes, to + 1 === Number(file.size), { sourceName: file.name });
     job.offset = to + 1; prCount('csvChunks'); prSave(); return;
   }
   prCheckSource(file); prAssert(job.digest.length === Number(file.size) && MP_MD5.md5Finish(job.digest) === file.md5Checksum, 'SOURCE_CHECKSUM_MISMATCH');
   const parsed = job.parser.finished, gpsHash = mpHash({ start: parsed.start, end: parsed.end, fixes: parsed.fixes });
-  prUnitPut(key, { key: gpsHash, gpsHash, start: parsed.start, end: parsed.end, runs: MP_DERIVE.deriveSource(parsed) });
+  const targetKey = parsed.timeOrigin === undefined ? prNormalKey(file) : prElapsedKey(file);
+  prAssert(targetKey, 'CSV_START_TIME_REQUIRED');
+  prUnitPut(targetKey, { key: gpsHash, gpsHash, start: parsed.start, end: parsed.end, runs: MP_DERIVE.deriveSource(parsed) });
   job.next++; job.parser = null; job.offset = 0; job.digest = null; prCount('normalizedComputed'); prSave();
 }
 function prPlan() {
   const s = pr.state, inventory = s.inventory, signature = prSignature(inventory);
-  const diff = MP_SYNC.inventoryDiff(s.committed, inventory);
+  const diff = prInventoryDiff(s.committed, inventory);
   s.sourceCount = Object.keys(inventory).length; s.sourceBytes = Object.values(inventory).reduce((n, f) => n + Number(f.size), 0);
   s.pending = diff.added.length + diff.changed.length;
   if (!diff.contentChanged && !s.needPublish) { s.committed = inventory; s.observed = null; prSave(); return 'WATCHING'; }
@@ -67,13 +93,13 @@ function prPlan() {
   for (const id of Object.keys(s.committed)) if (inventory[id]) files[id] = selected.includes(id) ? inventory[id] : s.committed[id];
   for (const id of selected) files[id] = inventory[id];
   s.job = { phase: 'normalize', files, queue: Object.keys(files).sort(), next: 0, parser: null, digest: null, offset: 0,
-    observed: signature, objectAt: 0 };
+    observed: signature, timeSignature: 1, objectAt: 0 };
   prSave(); return 'PROCESSING';
 }
 function prAssemble() {
   if (pr.result) return pr.result;
   const s = pr.state, values = Object.values(s.job.files).map(f => {
-    const value = prUnitRead(prNormalKey(f)); prAssert(value, 'NORMALIZED_CACHE_MISSING'); return value;
+    const value = prUnitRead(prCachedNormalKey(f)); prAssert(value, 'NORMALIZED_CACHE_MISSING'); return value;
   });
   const runs = MP_SYNC.normalizedRuns(values, mpHash), descriptions = MP_INCREMENTAL.describeRuns(runs);
   const cached = (kind, key, compute) => prUnit(kind, key, compute);
@@ -114,7 +140,13 @@ function prPublicationStep() {
     if (s.scan) { prScanStep(); return 'PROCESSING'; }
     // A changed source cancels only this generation; normalized/cache units
     // remain reusable and the app retains the last successfully published view.
-    if (prSignature(s.inventory) !== job.observed) {
+    // A stopped pre-upgrade job has the old content-only signature. Compare
+    // that signature plus the selected filenames, rather than discarding its
+    // work solely because this version includes candidate time origins.
+    const signature = job.timeSignature === 1 ? prSignature(s.inventory) : mpHash(MP_SYNC.inventorySignature(s.inventory));
+    const sameTimeOrigins = Object.values(job.files).every(file =>
+      MP_CORE.filenameTimeOrigin(file.name) === MP_CORE.filenameTimeOrigin(s.inventory[file.id]?.name));
+    if (signature !== job.observed || !sameTimeOrigins) {
       s.job = null; s.observed = null; pr.result = null; prSave(); return 'INPUT_CHANGED_RETRY';
     }
     const id = prAllocate('catalog-' + job.hash);
@@ -126,6 +158,7 @@ function prPublicationStep() {
   prWrite(pr.root.catalog, 'index.json', job.catalog, pr.root.derived, { expected: s.catalogHash });
   s.previous = s.current; s.current = { id: job.backup, hash: job.hash };
   s.catalogHash = job.hash; s.committed = job.files; s.job = null; s.observed = null; s.needPublish = false;
-  s.pending = MP_SYNC.inventoryDiff(s.committed, s.inventory).added.length + MP_SYNC.inventoryDiff(s.committed, s.inventory).changed.length;
+  const remaining = prInventoryDiff(s.committed, s.inventory);
+  s.pending = remaining.added.length + remaining.changed.length;
   s.lastPublishedAt = Date.now(); prCount('publications'); prSave(); return 'UPDATED';
 }

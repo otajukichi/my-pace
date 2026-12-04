@@ -37,7 +37,7 @@ The manifest is the complete selected inventory, not just one change notificatio
 5. Round coordinates to one millionth of a degree and speeds to 0.1 km/h; store integer coordinate differences. Extra rounding error is at most approximately 0.08 m and 0.05 km/h. Store numeric speeds rather than theme colors.
 6. Precompute newly travelled distance and the exploration mask. The client needs neither every historical track nor the historical comparison calculation to show these results.
 
-The supported CSV has named `time`, `latitude`, and `longitude` columns, with UTC ISO timestamps. It matches the observed multi-sensor exports. Relative times, local times without offsets, and unknown headers are rejected. No recording date is guessed from a filename. Sensor-provided speed is not used until its units and semantics are explicitly supported.
+The supported CSV has named `time`, `latitude`, and `longitude` columns. UTC ISO timestamps take precedence. The Apps Script production importer also accepts elapsed seconds in Physics Toolbox exports identified by `# sensor:multi_record`: when the CSV lacks absolute times, it interprets the Unix-seconds candidate in the original `multi_<seconds>.csv` filename as the approximate recording start. This fallback is an accepted product choice for a personal activity log, not a guarantee of exact clock time. It never uses Drive upload/modified dates. Unrecognized filenames, unsupported local clock strings, mixed time formats and unknown headers still stop with a specific error. The local reference converter continues to require explicit UTC rows. Sensor-provided speed is not used until its units and semantics are explicitly supported.
 
 ## Statistical policy
 

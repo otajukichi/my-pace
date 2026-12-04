@@ -24,10 +24,23 @@ export function decodeUtf8(bytes, pending = [], final = false) {
   parts.push(text); return { text: parts.join(''), pending: tail };
 }
 
-export function parseChunk(checkpoint, bytes, final = false) {
+/** Interpret the Unix-seconds candidate in a standard multi-record filename.
+ * This is an approximate fallback for elapsed-time exports, not a clock source
+ * for absolute timestamps or arbitrary renamed files. No Drive dates are used. */
+export function filenameTimeOrigin(name) {
+  const match = typeof name === 'string' && /^multi_(\d{10}(?:\.\d{1,9})?)\.csv$/i.exec(name);
+  return match ? Math.round(Number(match[1]) * 1000) : null;
+}
+
+export function parseChunk(checkpoint, bytes, final = false, { sourceName } = {}) {
   const parser = Object.assign(new CsvParser(), checkpoint?.parser || {});
   if (parser.selectedColumns) parser.selectedColumns = new Set(parser.selectedColumns);
-  const reader = Object.assign(new SensorGpsReader(), checkpoint?.reader || {});
+  const origin = filenameTimeOrigin(sourceName);
+  if (sourceName !== undefined && checkpoint?.reader && Object.hasOwn(checkpoint.reader, 'relativeTimeOrigin')
+    && checkpoint.reader.relativeTimeOrigin !== origin) throw Error('CSV_TIME_ORIGIN_CHANGED');
+  // Old UTC checkpoints have no relativeTimeOrigin/timeFormat and resume as-is.
+  const reader = Object.assign(new SensorGpsReader({ relativeTimeOrigin: origin }), checkpoint?.reader || {});
+  if (reader.rows > 0 && !reader.timeFormat) reader.timeFormat = 'utc';
   const decoded = decodeUtf8(bytes, checkpoint?.utf8 || [], final);
   parser.write(decoded.text, row => {
     reader.row(row);

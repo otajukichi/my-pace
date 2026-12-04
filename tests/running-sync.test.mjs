@@ -30,6 +30,15 @@ test('an unexpected stopped worker is not presented as budget waiting or a stale
  assert.doesNotMatch(view.label,/上限回復待ち|届いていません/);
 });
 
+test('timestamp failures explain the missing recording date without claiming quota recovery or automatic repair',()=>{
+ const s={...sample(),enabled:false,status:'CSV_UTC_TIME_REQUIRED',errorCode:'CSV_UTC_TIME_REQUIRED'};
+ let view=syncPresentation(s,{now:s.updatedAt+86400000});
+ assert.match(view.label,/記録日時/);assert.match(view.detail,/ファイル名/);assert.match(view.detail,/更新前に再開しても同じ箇所/);
+ assert.doesNotMatch(view.label,/上限回復待ち|届いていません/);
+ view=syncPresentation({...s,status:'CSV_START_TIME_REQUIRED',errorCode:'CSV_START_TIME_REQUIRED'});
+ assert.match(view.label,/開始日時を特定できません/);assert.match(view.detail,/自動取り込みを停止/);assert.match(view.detail,/表示済みの記録はそのまま/);
+});
+
 test('trigger retry and a stopped scheduler have distinct, truthful recovery instructions',()=>{
  const s={...sample(),status:'TRIGGER_RETRYABLE',errorCode:'TRIGGER_RETRYABLE'}, opts={now:s.updatedAt};
  assert.equal(validateSyncStatus(s),s);
